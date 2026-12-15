@@ -1,0 +1,93 @@
+name: Build lavender (plain)
+
+# Self-contained build for the very first verification stage:
+# Linux 4.19.325-cip137, vendor defconfig, NO root / SUSFS / NoMount.
+# Produces a flashable AnyKernel3 zip.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ "14.0" ]
+
+jobs:
+  build:
+    name: lavender plain
+    runs-on: ubuntu-22.04
+
+    env:
+      ARCH: arm64
+      DEFCONFIG: lavender_defconfig
+
+    steps:
+      - name: Checkout kernel
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential bc bison flex libssl-dev libelf-dev \
+            python3 zip unzip curl wget cpio lz4 device-tree-compiler ccache
+
+      - name: Fetch proton-clang
+        run: |
+          git clone --depth=1 https://github.com/kdrag0n/proton-clang.git "$RUNNER_TEMP/proton-clang"
+          echo "$RUNNER_TEMP/proton-clang/bin" >> "$GITHUB_PATH"
+
+      - name: Show toolchain
+        run: |
+          clang --version
+          ld.lld --version
+          make --version | head -1
+
+      - name: Configure
+        run: |
+          make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 "$DEFCONFIG"
+
+      - name: Build
+        run: |
+          make -j"$(nproc --all)" O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1
+
+      - name: Show image
+        run: |
+          ls -lh out/arch/arm64/boot/
+
+      - name: Package with AnyKernel3
+        run: |
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git AnyKernel3
+          cd AnyKernel3
+
+          sed -i 's/^kernel.string=.*/kernel.string=Lavender 4.19.325-cip137 plain/' anykernel.sh
+          sed -i 's/^do.devicecheck=.*/do.devicecheck=1/' anykernel.sh
+          sed -i 's/^do.modules=.*/do.modules=0/' anykernel.sh
+          sed -i 's/^do.systemless=.*/do.systemless=0/' anykernel.sh
+          sed -i 's/^device.name1=.*/device.name1=lavender/' anykernel.sh
+          sed -i 's/^device.name2=.*/device.name2=/' anykernel.sh
+          sed -i 's/^device.name3=.*/device.name3=/' anykernel.sh
+          sed -i 's/^device.name4=.*/device.name4=/' anykernel.sh
+          sed -i 's/^device.name5=.*/device.name5=/' anykernel.sh
+          sed -i 's#^BLOCK=.*#BLOCK=/dev/block/bootdevice/by-name/boot;#' anykernel.sh
+          sed -i 's/^IS_SLOT_DEVICE=.*/IS_SLOT_DEVICE=0;/' anykernel.sh
+
+          cp ../out/arch/arm64/boot/Image.gz-dtb .
+          zip -r9 ../lavender-plain.zip . -x ".git/*" "README.md" "*placeholder"
+          cd ..
+          ls -lh lavender-plain.zip
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lavender-plain
+          path: lavender-plain.zip
+          if-no-files-found: error
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lavender-plain-logs
+          path: |
+            out/.config
+          if-no-files-found: ignore
